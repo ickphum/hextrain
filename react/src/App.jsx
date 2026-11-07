@@ -4,6 +4,9 @@ import PropTypes from 'prop-types';
 
 import './App.css';
 
+// Replace the import line with:
+const invoke = window.__TAURI__?.core?.invoke;
+
 const Profile = {
     CONE:       'Cone',
     SPIKE:      'Spike',
@@ -292,26 +295,18 @@ function convertToHeights( hexagons, hexData ) {
     return { heights, sideLen };
 }
 
-const postRender = ( hexagons, hexData ) => {
-    const url = "http://localhost:3001";
-    const data = convertToHeights( hexagons, hexData );
-    try {
-        fetch( url, { 
-            method:     'POST', 
-            body:       JSON.stringify({ ...data }),
-            headers: {
-                "Content-Type": "application/json"
-            }
-        }).then( response => {
-            if ( !response.ok ) 
-                throw new Error( `Response status: ${response.status}` );
-            response.json().then( result => {
-                console.log( 'render:', result );
-            });
-        });
-    } catch ( error ) {
-        console.error( error.message );
+const postRender = async ( hexagons, hexData ) => {
+    const { heights, sideLen } = convertToHeights( hexagons, hexData );
+    if ( invoke ) 
+    {
+        try {
+            await invoke( 'write_scad', { heights, sidelen: sideLen });
+        } catch ( err ) {
+            console.error( 'write_scad failed:', err );
+        }
     }
+    else
+        console.log( `no invoke` );
 };
 
 const changeHexHeight = ( hex, delta, increment ) => increment > 0
@@ -413,6 +408,28 @@ HexCell.propTypes = {
     onMouseLeave:   PropTypes.func.isRequired
 };
 
+// import { useEffect, useRef, useState } from 'react';
+
+function useElementSize() {
+    const ref = useRef( null );
+    const [ size, setSize ] = useState({ width: 0, height: 0 });
+
+    useEffect( () => {
+        const el = ref.current;
+        if ( !el )
+            return undefined;
+
+        const observer = new ResizeObserver( entries => {
+            const { width, height } = entries[ 0 ].contentRect;
+            setSize({ width: Math.floor( width ), height: Math.floor( height ) });
+        });
+        observer.observe( el );
+        return () => observer.disconnect();
+    }, []);
+
+    return [ ref, size ];
+}
+
 // todo
 // fill button
 // change area shape
@@ -431,7 +448,7 @@ HexCell.propTypes = {
 
 // eslint-disable-next-line max-statements
 function App() {
-    const [ currentHex, setCurrentHex ] = useState( null );
+    const currentHexRef = useRef( null );
 
     const [ size, setSize ] = useState( 4 );
     const [ penSize, setPenSize ] = useState( 1 );
@@ -446,6 +463,7 @@ function App() {
     const [ increment, setIncrement ] = useState( null );
     const [ filename, setFilename ] = useState( '' );
 
+    
     // --- Split state ---
     // hexData: persisted heights only { [key]: { height } }
     //   Changes only on mouse-up, undo, fill, clear, load.
@@ -495,6 +513,14 @@ function App() {
     useEffect( () => { incrementRef.current    = increment;    }, [ increment ]);
     useEffect( () => { lineStartRef.current    = lineStart;    }, [ lineStart ]);
     useEffect( () => { draggedHexesRef.current = draggedHexes; }, [ draggedHexes ]);
+
+    // Ref mirror of newHeightData so computeNewHeights can read it without
+    // closing over the state value — this breaks the recreation chain that
+    // causes all HexCells to re-render on every hover (setPenData → App
+    // re-renders → computeNewHeights recreated → applyNewHeights recreated
+    // → doMouseEnter recreated → React.memo bypassed for every cell).
+    const newHeightDataRef = useRef({});
+    useEffect( () => { newHeightDataRef.current = newHeightData; }, [ newHeightData ]);
 
     // Cache ring offsets as relative {dq,dr,ds} vectors so computePenKeys and
     // computeNewHeights don't need to call GridGenerator.ring() on every mouse move.
@@ -559,10 +585,10 @@ function App() {
         const hl      = heightLimitRef.current;
         const prof    = profileRef.current;
         const old     = hexDataRef.current;
-        const newH    = newHeightData; // current preview (carry-over for max/min logic)
+        const newH    = newHeightDataRef.current; // ref instead of state — breaks recreation chain
         const offsets = ringOffsetsRef.current;
         const ringHeights = profileHeights[ prof ][ ps ];
-
+        const t0 = performance.now();
         const hexKey = makeKey( hex );
         const result = {
             [ hexKey ]: changeHexHeight(
@@ -582,12 +608,15 @@ function App() {
                 );
             });
         }
+        const t1 = performance.now();
+        if ( t1 - t0 > 4 ) console.warn( `computeNewHeights: ${( t1 - t0 ).toFixed( 1 )}ms` );
+
         return result;
-    }, [ newHeightData ]);
+    }, []);
 
     const applyNewHeights = useCallback( ( hex, inc ) => {
         setNewHeightData( prev => ({ ...prev, ...computeNewHeights( hex, inc ) }) );
-    }, [ computeNewHeights ]);
+    }, []);
 
     // --- Commit new heights to hexData on mouse-up ---
 
@@ -717,20 +746,20 @@ function App() {
 
     const doMouseDown = useCallback( e => {
         const inc = e.shiftKey ? -1 : e.ctrlKey ? 0 : 1;
-        const ls  = e.altKey ? currentHex.state.hex : null;
+        const ls  = e.altKey ? currentHexRef.current.state.hex : null;
 
-        setDraggedHexes([ currentHex.data.key ]);
+        setDraggedHexes([ currentHexRef.current.data.key ]);
         setIncrement( inc );
         setLineStart( ls );
         incrementRef.current = inc;
         lineStartRef.current = ls;
 
         if ( ls ) 
-            updateLineOverlay( currentHex.state.hex, ls );
+            updateLineOverlay( currentHexRef.current.state.hex, ls );
         else 
-            applyNewHeights( currentHex.state.hex, inc );
+            applyNewHeights( currentHexRef.current.state.hex, inc );
         
-    }, [ currentHex, applyNewHeights, updateLineOverlay ]);
+    }, [ applyNewHeights, updateLineOverlay ]);
 
     const doMouseUp = useCallback( () => {
         if ( draggedHexesRef.current )
@@ -750,9 +779,13 @@ function App() {
             cancelAnimationFrame( rafRef.current );
 
         rafRef.current = requestAnimationFrame( () => {
+
+            // At the top of the rAF callback in doMouseEnter:
+            const t0 = performance.now();
+
             rafRef.current = null;
 
-            setCurrentHex({ ...h });
+            currentHexRef.current = h;
 
             const inc = incrementRef.current;
             const ls  = lineStartRef.current;
@@ -771,8 +804,13 @@ function App() {
                 // Just hovering: only update the pen highlight
                 updatePenOverlay( h.state.hex );
             }
+
+            // At the bottom of the rAF callback:
+            const t1 = performance.now();
+            if ( t1 - t0 > 8 ) // flag anything taking more than half a frame
+                console.warn( `mouseEnter took ${( t1 - t0 ).toFixed( 1 )}ms` );
         });
-    }, [ updatePenOverlay, updateLineOverlay, applyNewHeights ]);
+    }, [ updatePenOverlay ]);
 
     const doMouseLeave = useCallback( () => {
         if ( rafRef.current ) {
@@ -792,6 +830,47 @@ function App() {
         document.addEventListener( 'keydown', keyDownHandler );
         return () => document.removeEventListener( 'keydown', keyDownHandler );
     }, [ undo ]);
+
+    const [ gridRef, gridSize ] = useElementSize();
+    const SPACING = 1.01;   // keep in sync with <Layout spacing={...}>
+    const SQRT3   = Math.sqrt( 3 );
+
+    // inside App, after hexList and gridSize are defined:
+    const viewBox = useMemo( () => {
+        if ( !gridSize.width || !hexList.length )
+            return '0 0 1 1';
+
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+
+        // Pointy-top hex centres, as laid out by <Layout flat={false}>
+        hexList.forEach( hex => {
+            const x = hexSize * SQRT3 * ( hex.q + hex.r / 2 ) * SPACING;
+            const y = hexSize * 1.5 * hex.r * SPACING;
+            minX = Math.min( minX, x );
+            maxX = Math.max( maxX, x );
+            minY = Math.min( minY, y );
+            maxY = Math.max( maxY, y );
+        });
+
+        // Grow from hex centres to hex edges
+        minX -= hexSize * SQRT3 / 2;
+        maxX += hexSize * SQRT3 / 2;
+        minY -= hexSize;
+        maxY += hexSize;
+
+        const pad = 10;
+        const fitsX = maxX - minX + 2 * pad <= gridSize.width;
+        const fitsY = maxY - minY + 2 * pad <= gridSize.height;
+
+        // Centre the grid if it fits; otherwise pin its top-left so nothing starts off-screen
+        const x = fitsX ? ( minX + maxX ) / 2 - gridSize.width  / 2 : minX - pad;
+        const y = fitsY ? ( minY + maxY ) / 2 - gridSize.height / 2 : minY - pad;
+
+        return `${x} ${y} ${gridSize.width} ${gridSize.height}`;
+    }, [ hexList, hexSize, gridSize ]);
 
     return (
         <div className="App" >
@@ -852,34 +931,38 @@ function App() {
                 <NumberField label={"W Limit"} value={widthLimit} setValue={setWidthLimit} min={0} max={penSize}/>
                 <Switch label={"Text"} value={showText} setValue={setShowText} />
             </div>
-            <HexGrid 
-                width={window.innerWidth * 0.9} 
-                height={window.innerHeight * 0.8} 
-                viewBox={`${area === Area.hexagon ? -window.innerWidth / 2 : 0} ` +
-                    `${area === Area.hexagon ? -window.innerHeight / 2 : area === Area.orientedRectangle ? -window.innerHeight * 0.4 : -100} ` +
-                    `${window.innerWidth} ${window.innerHeight}`}
-                className='hexgrid'
-            >
-                <Layout size={{ x: hexSize, y: hexSize }} flat={false} space={0} spacing={1.01}>
-                    {hexList.map( ( hex, i ) => (
-                        <HexCell
-                            key={i}
-                            hex={hex}
-                            i={i}
-                            hexSize={hexSize}
-                            showText={showText}
-                            height={hexData[ hex.data.key ]?.height ?? 0}
-                            newHeight={newHeightData[ hex.data.key ] ?? null}
-                            pen={penData[ hex.data.key ] ?? null}
-                            linePos={lineData[ hex.data.key ] ?? null}
-                            onMouseDown={doMouseDown}
-                            onMouseUp={doMouseUp}
-                            onMouseEnter={doMouseEnter}
-                            onMouseLeave={doMouseLeave}
-                        />
-                    ) )}
-                </Layout>
-            </HexGrid>
+            <div ref={gridRef} className='gridContainer'>
+                {gridSize.width > 0 && (
+                    <HexGrid
+                        width={gridSize.width}
+                        height={gridSize.height}
+                        viewBox={viewBox}
+                        className='hexgrid'
+                        onMouseDown={e => e.preventDefault()}
+                        style={{ userSelect: 'none', WebkitUserSelect: 'none', background: 'cyan' }}
+                    >
+                        <Layout size={{ x: hexSize, y: hexSize }} flat={false} space={0} spacing={1.01}>
+                            {hexList.map( ( hex, i ) => (
+                                <HexCell
+                                    key={i}
+                                    hex={hex}
+                                    i={i}
+                                    hexSize={hexSize}
+                                    showText={showText}
+                                    height={hexData[ hex.data.key ]?.height ?? 0}
+                                    newHeight={newHeightData[ hex.data.key ] ?? null}
+                                    pen={penData[ hex.data.key ] ?? null}
+                                    linePos={lineData[ hex.data.key ] ?? null}
+                                    onMouseDown={doMouseDown}
+                                    onMouseUp={doMouseUp}
+                                    onMouseEnter={doMouseEnter}
+                                    onMouseLeave={doMouseLeave}
+                                />
+                            ) )}
+                        </Layout>
+                    </HexGrid>
+                )}
+            </div>
         </div>
     );
 }

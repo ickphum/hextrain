@@ -4,13 +4,14 @@
 	"type": "module",
 	"scripts": {
 		"start": "vite --port 3000 --open",
-		"dev": "vite --port 3000 --open",
+		"dev": "vite --port 3000",
 		"build": "vite build",
 		"serve": "vite preview --open",
 		"test": "vitest",
 		"postinstall": "patch-package"
 	},
 	"dependencies": {
+		"@tauri-apps/api": "^2.12.4",
 		"@uidotdev/usehooks": "^2.4.1",
 		"patch-package": "^8.0.1",
 		"postinstall-postinstall": "^2.1.0",

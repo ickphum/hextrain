@@ -1,5 +1,40 @@
-body {
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
   padding: 0;
+}
+
+body {
+  display: block;
+  /* overrides the Vite template's flex centring */
+  min-height: 0;
+}
+
+#root {
+  max-width: none;
+  /* overrides the Vite template's 1280px limit */
+}
+
+.App {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  /* definite height, not a % chain */
+}
+
+.gridContainer {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.gridContainer svg {
+  position: absolute;
+  /* out of flow, so it can't affect the container's size */
+  inset: 0;
 }
 
 /* svg.hexgrid {
@@ -69,7 +104,8 @@ select {
 }
 
 svg g {
-  fill: #005163;
+  fill: #630000;
+  /* fill: #005163; */
   fill-opacity: 0.1;
   stroke: 'red';
 
@@ -118,4 +154,14 @@ svg path {
 #filename {
   font-size: 20px;
   width: 100px;
+}
+
+.hexgrid {
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+
+.hexgrid * {
+  -webkit-user-drag: none;
+  user-drag: none;
 }
