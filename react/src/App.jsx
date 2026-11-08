@@ -7,6 +7,8 @@ import './hexcolours.css';
 
 // Replace the import line with:
 const invoke = window.__TAURI__?.core?.invoke;
+// Native open/save/message dialogs (tauri-plugin-dialog; global because withGlobalTauri is on)
+const dialog = window.__TAURI__?.dialog;
 
 const Profile = {
     CONE:       'Cone',
@@ -63,9 +65,10 @@ const profileHeights = {
 };
 
 function Button( props ) {
-    const { label, onClick, fontSize = 16, padding = 8, disabled, className = '' } = props;
+    const { label, onClick, fontSize = 16, padding = 8, disabled, className = '', title } = props;
 
     return <div 
+        title={title}
         className={`button flexRow ${disabled ? 'disabled' : ''} ${className}`}
         onClick={disabled ? null : onClick} 
         style={{ alignItems: 'center', justifyContent: 'center', fontSize, paddingTop: padding, paddingBottom: padding }}
@@ -79,7 +82,8 @@ Button.propTypes = {
     fontSize:   PropTypes.number,
     padding:    PropTypes.number,
     disabled:   PropTypes.bool,
-    className:  PropTypes.string
+    className:  PropTypes.string,
+    title:      PropTypes.string
 };
 
 function NumberField( props ) {
@@ -160,74 +164,40 @@ Dropdown.propTypes = {
     onChange:       PropTypes.func.isRequired
 };
 
-function SaveButton( props ) {
-    const { filename, setFilename, getContent } = props;
+const HT_FILTERS = [ { name: 'HexTerrain', extensions: [ 'ht' ] } ];
 
-    const handleDownload = () => {
-        const data = getContent();
-        const blob = new Blob([ data ], { type: 'text/plain' });
-        const url = URL.createObjectURL( blob );
-        const link = document.createElement( 'a' );
-        link.href = url;
-        link.download = /\.ht/.test( filename ) ? filename : `${filename}.ht`;
-        link.click();
-        URL.revokeObjectURL( url );
-    };
+const baseName = path => path.split( /[\\/]/ ).pop();
 
-    return <div>
-        <input
-            id='filename'
-            value={filename}
-            onChange={ e => setFilename( e.target.value )}
-        />
-        <button onClick={handleDownload} disabled={!( filename?.length )}>Save</button>
+// The save dialog doesn't add the extension for us, and Open only offers .ht files,
+// so make sure anything we save can be opened again.
+const withHtExtension = path => /\.ht$/i.test( path ) ? path : `${path}.ht`;
+
+// 2x2 grid of file buttons: Clear and Open in the first column, Save and Save As in the second.
+// grid-auto-flow: column fills each column top to bottom, so the order below is column-major.
+function FileButtons( props ) {
+    const { onClear, onOpen, onSave, onSaveAs } = props;
+
+    return <div
+        style={{
+            display:             'grid',
+            gridTemplateColumns: 'auto auto',
+            gridTemplateRows:    'auto auto',
+            gridAutoFlow:        'column',
+            gap:                 2,
+            marginRight:         8
+        }}
+    >
+        <Button label="clear_all"   title="Clear"      onClick={onClear}  fontSize={18} padding={3}/>
+        <Button label="folder_open" title="Open..."    onClick={onOpen}   fontSize={18} padding={3}/>
+        <Button label="save"        title="Save"       onClick={onSave}   fontSize={18} padding={3}/>
+        <Button label="save_as"     title="Save As..." onClick={onSaveAs} fontSize={18} padding={3}/>
     </div>;
 }
-SaveButton.propTypes = {
-    filename:       PropTypes.string.isRequired,
-    setFilename:    PropTypes.func.isRequired,
-    getContent:     PropTypes.func.isRequired
-};
-
-function LoadButton( props ) {
-    const { value, onLoad } = props;
-
-    let fileReader;
-
-    const [ showInput, setShowInput ] = useState( false );
-    const filenameRef = useRef( value );
-  
-    const handleFileRead = () => {
-        const content = fileReader.result;
-        onLoad( filenameRef.current, JSON.parse( content ) );
-        setShowInput( false );
-    };
-  
-    const handleFileChosen = file => {
-        console.log( `file chosen`, filenameRef.current );
-        fileReader = new FileReader();
-        fileReader.onloadend = handleFileRead;
-        fileReader.readAsText( file );
-    };
-  
-    return <div onClick={() => setShowInput( true )} >
-        Load
-        {showInput &&
-        <input
-            type='file'
-            id='file'
-            className='input-file'
-            accept='.ht'
-            onChange={e => {
-                filenameRef.current = e.target.files[ 0 ].name;
-                handleFileChosen( e.target.files[ 0 ]);
-            }}
-        />}
-    </div>;
-}
-LoadButton.propTypes = {
-    value:          PropTypes.string.isRequired,
-    onLoad:         PropTypes.func.isRequired
+FileButtons.propTypes = {
+    onClear:    PropTypes.func.isRequired,
+    onOpen:     PropTypes.func.isRequired,
+    onSave:     PropTypes.func.isRequired,
+    onSaveAs:   PropTypes.func.isRequired
 };
 
 function axialToOddR( hex ) {
@@ -475,7 +445,8 @@ function App() {
     const [ lineStart, setLineStart ] = useState( null );
     const [ draggedHexes, setDraggedHexes ] = useState( null );
     const [ increment, setIncrement ] = useState( null );
-    const [ filename, setFilename ] = useState( '' );
+    // Full path of the file we last opened or saved; null until then (Save then acts as Save As).
+    const [ filePath, setFilePath ] = useState( null );
 
     
     // --- Split state ---
@@ -740,7 +711,7 @@ function App() {
         setPenData({});
         setLineData({});
         queueRender({});
-        setFilename( '' );
+        setFilePath( null );
     }, [ queueRender ]);
 
     const undo = useCallback( () => {
@@ -755,6 +726,92 @@ function App() {
             });
         }
     }, [ undoStack, queueRender ]);
+
+    // --- Open / Save / Save As ---
+    // The dialogs come from tauri-plugin-dialog; the actual reading and writing is done by the
+    // save_terrain / load_terrain commands in Rust, so saving to a known path is silent.
+
+    const reportError = ( title, err ) => {
+        console.error( title, err );
+        dialog?.message( String( err ), { title, kind: 'error' });
+    };
+
+    const buildSaveData = () => JSON.stringify({
+        hexData,
+        penSize,
+        area,
+        hexSize,
+        size,
+        profile,
+        heightLimit,
+        widthLimit,
+        showText
+    }, undefined, 4 );
+
+    const applyLoadedData = ( path, data ) => {
+        setFilePath( path );
+        setHexData( data.hexData );
+        setPenSize( data.penSize );
+        setArea( data.area );
+        setHexSize( data.hexSize );
+        setSize( data.size );
+        setProfile( data.profile );
+        setHeightLimit( data.heightLimit );
+        setWidthLimit( data.widthLimit );
+        setShowText( data.showText );
+        setNewHeightData({});
+        setPenData({});
+        setLineData({});
+        setHexagons( GridGenerator[ data.area ]( data.size, data.size ).map( hex => ({ ...hex, data: { key: makeKey( hex ) } }) ) );
+        queueRender( data.hexData );
+    };
+
+    const openFile = async () => {
+        try {
+            const path = await dialog.open({ multiple: false, directory: false, filters: HT_FILTERS });
+            if ( !path )
+                return;
+            applyLoadedData( path, JSON.parse( await invoke( 'load_terrain', { path }) ) );
+        } catch ( err ) {
+            reportError( 'Open failed', err );
+        }
+    };
+
+    const saveToPath = async path => {
+        await invoke( 'save_terrain', { path, contents: buildSaveData() });
+        setFilePath( path );
+    };
+
+    const saveAs = async () => {
+        try {
+            const picked = await dialog.save({ filters: HT_FILTERS, defaultPath: filePath ?? 'terrain.ht' });
+            if ( !picked )
+                return;
+            await saveToPath( withHtExtension( picked ) );
+        } catch ( err ) {
+            reportError( 'Save failed', err );
+        }
+    };
+
+    const save = async () => {
+        if ( !filePath ) {
+            await saveAs();
+            return;
+        }
+        try {
+            await saveToPath( filePath );
+        } catch ( err ) {
+            reportError( 'Save failed', err );
+        }
+    };
+
+    // Show the current file in the window title (the native title bar as well as document.title)
+    useEffect( () => {
+        const title = filePath ? `${baseName( filePath )} - HexTerrain` : 'HexTerrain';
+        document.title = title;
+        window.__TAURI__?.window?.getCurrentWindow().setTitle( title )
+            .catch( err => console.error( 'setTitle failed', err ) );
+    }, [ filePath ]);
 
     // --- Mouse handlers ---
 
@@ -897,41 +954,8 @@ function App() {
     return (
         <div className="App" >
             <div className='flexRow' style={{ padding: 4 }}>
-                <SaveButton 
-                    filename={filename} 
-                    setFilename={setFilename} 
-                    getContent={() => JSON.stringify({
-                        hexData,
-                        penSize,
-                        area,
-                        hexSize,
-                        size,
-                        profile,
-                        heightLimit,
-                        widthLimit,
-                        showText
-                    }, undefined, 4 )}
-                />
-                <LoadButton value={filename} onLoad={ ( file, data ) => {
-                    console.log( `file loaded`, { file, data });
-                    setFilename( file );
-                    setHexData( data.hexData );
-                    setPenSize( data.penSize );
-                    setArea( data.area );
-                    setHexSize( data.hexSize );
-                    setSize( data.size );
-                    setProfile( data.profile );
-                    setHeightLimit( data.heightLimit );
-                    setWidthLimit( data.widthLimit );
-                    setShowText( data.showText );
-                    setNewHeightData({});
-                    setPenData({});
-                    setLineData({});
-                    setHexagons( GridGenerator[ data.area ]( data.size, data.size ).map( hex => ({ ...hex, data: { key: makeKey( hex ) } }) ) );
-                    queueRender( data.hexData );
-                }} />
+                <FileButtons onClear={clearData} onOpen={openFile} onSave={save} onSaveAs={saveAs} />
                 <Button label="brush" onClick={() => queueRender( hexData )}/>
-                <Button label="Clear" onClick={clearData}/>
                 <Button label="exposure_plus_1" onClick={fill}/>
                 <Button label="undo" onClick={undo} disabled={undoStack.length <= 1}/>
                 <NumberField label={"Size"} value={size} setValue={newValue => {
