@@ -3,6 +3,7 @@ import { HexGrid, Layout, Hexagon, GridGenerator, Text, HexUtils } from 'react-h
 import PropTypes from 'prop-types';
 
 import './App.css';
+import './hexcolours.css';
 
 // Replace the import line with:
 const invoke = window.__TAURI__?.core?.invoke;
@@ -340,6 +341,11 @@ const unMakeKey = key => {
     return { q: Number( groups[ 1 ]), r: Number( groups[ 2 ]), s: Number( groups[ 3 ]) };
 };
 
+// The colour ramp runs from height 0 up to the highest committed height, rounded up to a
+// multiple of this (and never below it). Larger = recolours less often; smaller = more contrast
+// between levels on low terrain. The ramp itself lives in hexcolours.css.
+const SCALE_STEP = 5;
+
 // Memoised hex cell — only re-renders when its own data changes.
 // Receives pre-computed primitive props so React.memo's shallow compare works.
 const HexCell = React.memo( function HexCell({
@@ -347,23 +353,31 @@ const HexCell = React.memo( function HexCell({
     height, newHeight, pen, linePos,
     onMouseDown, onMouseUp, onMouseEnter, onMouseLeave
 }) {
+    // Height is shown as an opaque colour computed in CSS (see hexcolours.css) from these
+    // custom properties and --hmax, which is set once on the grid container.
     const displayHeight = newHeight ?? height ?? 0;
-    const fill = pen
-        ? `rgb(${( 1 - pen ) * 100},${90 + ( 1 - pen ) * 100},${( 1 - pen ) * 100})`
+
+    // Same precedence as before: the pen wins over the line preview.
+    const stateClass = pen
+        ? 'pen'
         : linePos != null
-            ? 'rgb(180, 104, 5)'
-            : null;
+            ? 'line'
+            : '';
+    // Hexagon applies className to its outer <g>, not the polygon, so hexcolours.css targets
+    // `.hexcell polygon`. (cellClassName is not a prop of react-hexgrid 2.0.1.)
+    const groupClassName = `hexcell ${newHeight ? 'newHeight' : ''} ${stateClass}`;
+    const heightVars = { '--h': displayHeight };
 
     return (
         <Hexagon
-            cellClassName={newHeight ? 'newHeight' : ''}
+            className={groupClassName}
             key={i}
             q={hex.q}
             r={hex.r}
             s={hex.s}
             cellStyle={{
-                fillOpacity:    1 - displayHeight * 0.05,
-                fill
+                ...heightVars,
+                '--pen': pen ?? 0
             }}
             onMouseDown={onMouseDown}
             onMouseUp={onMouseUp}
@@ -373,9 +387,9 @@ const HexCell = React.memo( function HexCell({
         >
             {showText && <>
                 <Text
-                    className='mainText'
+                    className='mainText hexlabel'
                     style={{
-                        fill:       ( height ?? 0 ) > 10 ? '#2d2dcf' : 'lightcyan',
+                        ...heightVars,
                         fontSize:   hexSize * 0.4
                     }}
                 >
@@ -383,9 +397,9 @@ const HexCell = React.memo( function HexCell({
                 </Text>
                 <Text
                     y={hexSize / 2}
-                    className='subtext'
+                    className='subtext hexlabel'
                     style={{
-                        fill:       ( height ?? 0 ) > 10 ? '#2d2dcf' : 'lightcyan',
+                        ...heightVars,
                         fontSize:   hexSize * 0.4
                     }}
                 >{hex.data.key}</Text>
@@ -836,6 +850,14 @@ function App() {
     const SQRT3   = Math.sqrt( 3 );
 
     // inside App, after hexList and gridSize are defined:
+    // Top of the colour ramp: highest committed height rounded up to a multiple of SCALE_STEP.
+    // It deliberately ignores newHeightData, so painting a stroke doesn't rescale the ramp
+    // mid-drag; preview heights above it are clamped by the CSS.
+    const scaleMax = useMemo( () => {
+        const highest = Object.values( hexData ).reduce( ( m, d ) => Math.max( m, d?.height ?? 0 ), 0 );
+        return Math.max( SCALE_STEP, Math.ceil( highest / SCALE_STEP ) * SCALE_STEP );
+    }, [ hexData ]);
+
     const viewBox = useMemo( () => {
         if ( !gridSize.width || !hexList.length )
             return '0 0 1 1';
@@ -931,7 +953,7 @@ function App() {
                 <NumberField label={"W Limit"} value={widthLimit} setValue={setWidthLimit} min={0} max={penSize}/>
                 <Switch label={"Text"} value={showText} setValue={setShowText} />
             </div>
-            <div ref={gridRef} className='gridContainer'>
+            <div ref={gridRef} className='gridContainer' style={{ '--hmax': scaleMax }}>
                 {gridSize.width > 0 && (
                     <HexGrid
                         width={gridSize.width}
@@ -939,7 +961,7 @@ function App() {
                         viewBox={viewBox}
                         className='hexgrid'
                         onMouseDown={e => e.preventDefault()}
-                        style={{ userSelect: 'none', WebkitUserSelect: 'none', background: 'cyan' }}
+                        style={{ userSelect: 'none', WebkitUserSelect: 'none', background: '#000' }}
                     >
                         <Layout size={{ x: hexSize, y: hexSize }} flat={false} space={0} spacing={1.01}>
                             {hexList.map( ( hex, i ) => (

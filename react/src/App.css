@@ -103,30 +103,9 @@ select {
   background-color: #aaa;
 }
 
-svg g {
-  fill: #630000;
-  /* fill: #005163; */
-  fill-opacity: 0.1;
-  stroke: 'red';
-
-  &.newHeight {
-    fill: #084711 !important;
-  }
-}
-
-svg g:hover {
-  fill: Coral;
-
-}
-
-svg g.active .hexagon {
-  fill: Coral;
-  fill-opacity: 0.9;
-}
-
 svg g polygon {
-  stroke: #ccc;
-  stroke-width: 2;
+  stroke: #14470d;
+  stroke-width: 1;
   transition: fill-opacity .5s;
 }
 
@@ -158,10 +137,8 @@ svg path {
 
 .hexgrid {
   -webkit-user-drag: none;
-  user-drag: none;
 }
 
 .hexgrid * {
   -webkit-user-drag: none;
-  user-drag: none;
 }

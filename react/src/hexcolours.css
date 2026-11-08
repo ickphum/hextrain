@@ -1,0 +1,69 @@
+/*
+ * Hex cell colouring.
+ *
+ * Inputs (set from App.jsx):
+ *   --h     height to display for this cell (new height while previewing, else committed height)
+ *   --pen   pen intensity for this cell, 0 (not under the pen) to 1 (centre)
+ *   --hmax  top of the height scale, set once on .gridContainer
+ *
+ * Height is an opaque lightness ramp, so it works on a black background and a cell is never
+ * transparent. The pen is blended in by raising saturation and switching the hue to green in
+ * proportion to --pen, so the falloff is visible and the height still shows through.
+ *
+ * The ramp has three parts, so that low heights are easy to tell apart on a black background:
+ *   - an empty cell (height 0) sits at 12% lightness;
+ *   - any height above 0 gets an immediate 10% step up from empty (--first);
+ *   - the rest of the range is a curve (--shaped) that rises fastest at low heights and flattens
+ *     towards the top, rather than a straight line. Total range is 12% to 92%.
+ * To tune: change the 12% floor, the 10% first step, the 70% range, or the 1.6 / 0.6 pair
+ * (they must add to 1 so the top of the ramp still reaches exactly 1; 1.0 / 0.0 is a straight
+ * line, 2.0 / 1.0 is the steepest curve).
+ *
+ * The state classes (hexcell, pen, line, newHeight) are on the outer <g> of each Hexagon, because
+ * react-hexgrid only applies className there, so every rule targets the polygon inside it. A rule
+ * on the polygon itself also beats any `fill` set on `svg g`, which would otherwise be inherited.
+ * Remove the old rules from App.css that set `fill` on `svg g` and on `.newHeight` anyway.
+ *
+ * hsl() uses the comma syntax so older WebKitGTK builds accept calc() inside it.
+ */
+
+/* Shared by cells and labels, so the label colour can follow the actual cell lightness */
+.hexgrid .hexcell polygon,
+.hexgrid .hexlabel {
+    --ratio:  min(1, var(--h, 0) / var(--hmax, 10));         /* 0..1, clamped so previews can't overshoot */
+    --shaped: calc(var(--ratio) * (1.6 - 0.6 * var(--ratio)));/* 0..1, steeper at the low end */
+    --first:  min(1, var(--h, 0) * 1000);                    /* 0 for height 0, 1 for anything above */
+    --light:  calc(12% + 10% * var(--first) + 70% * var(--shaped));
+}
+
+.hexgrid .hexcell polygon {
+    --hue:   210;                                            /* cool grey; overridden for pen/line */
+    --sat:   calc(12% + 70% * var(--pen, 0));
+
+    /* Under the pen, lightness is also pulled a quarter of the way towards 50%, so the tint
+       stays visible on both the darkest and the lightest cells. */
+    fill: hsl(var(--hue), var(--sat), calc(var(--light) + var(--pen, 0) * (50% - var(--light)) * 0.25));
+}
+
+/* Alt-drag line preview (only applied where the pen isn't) */
+.hexgrid .hexcell.line polygon {
+    --hue: 35;
+    --sat: 80%;
+}
+
+/* Pen area: the hue switch is all-or-nothing, the strength comes from --pen via --sat */
+.hexgrid .hexcell.pen polygon {
+    --hue: 130;
+}
+
+/* Cells whose height is currently being previewed during a drag */
+.hexgrid .hexcell.newHeight polygon {
+    stroke: hsl(35, 100%, 55%);
+    stroke-width: 3px;
+}
+
+/* Cell labels: white on the dark half of the ramp, black on the light half.
+   The calc is positive below 50% lightness and negative above, and hsl() clamps lightness to 0-100%. */
+.hexgrid .hexlabel {
+    fill: hsl(0, 0%, calc((50% - var(--light)) * 1000));
+}
