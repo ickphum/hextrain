@@ -1,69 +1,84 @@
 /*
- * Hex cell colouring.
+ * Hex cell colouring: map-style hypsometric tints.
  *
  * Inputs (set from App.jsx):
- *   --h     height to display for this cell (new height while previewing, else committed height)
- *   --pen   pen intensity for this cell, 0 (not under the pen) to 1 (centre)
- *   --hmax  top of the height scale, set once on .gridContainer
+ *   --h        height to display for this cell (new height while previewing, else committed height)
+ *   --pen      pen intensity for this cell, 0 (not under the pen) to 1 (centre)
+ *   --interval height covered by one colour band, set once on .gridContainer
+ *   --maxband  index of the highest band in use (highest height / interval, rounded down; at least 1)
  *
- * Height is an opaque lightness ramp, so it works on a black background and a cell is never
- * transparent. The pen is blended in by raising saturation and switching the hue to green in
- * proportion to --pen, so the falloff is visible and the height still shows through.
+ * Height is split into bands of --interval. Each band gets one colour from a palette that runs
+ * deep blue (band 0) > green > yellow-green > yellow > orange-brown > grey-brown > white (highest
+ * band), like the tints on an elevation map. The palette is stretched over however many bands the
+ * map currently has, so there are never more than a handful of colours to tell apart, and a cell's
+ * band can be read off the colour instead of judging a shade of grey.
  *
- * The ramp has three parts, so that low heights are easy to tell apart on a black background:
- *   - an empty cell (height 0) sits at 12% lightness;
- *   - any height above 0 gets an immediate 10% step up from empty (--first);
- *   - the rest of the range is a curve (--shaped) that rises fastest at low heights and flattens
- *     towards the top, rather than a straight line. Total range is 12% to 92%.
- * To tune: change the 12% floor, the 10% first step, the 70% range, or the 1.6 / 0.6 pair
- * (they must add to 1 so the top of the ramp still reaches exactly 1; 1.0 / 0.0 is a straight
- * line, 2.0 / 1.0 is the steepest curve).
+ * Within a band the lightness varies by +/-3% from the bottom of the band to the top, so a single
+ * height step is still visible, but it never gets confused with a change of band.
+ *
+ * The palette is piecewise linear in HSL. Each stop is a value of t (0..1 along the palette):
+ *   t     hue  sat  light
+ *   0.00  215  60%  24%   deep blue
+ *   0.20  140  50%  32%   green
+ *   0.45   80  55%  45%   yellow-green
+ *   0.60   48  80%  55%   yellow
+ *   0.78   28  65%  42%   orange-brown
+ *   0.90   20  30%  40%   grey-brown
+ *   1.00    0   0%  95%   white
+ * --w1..--w6 are how far t has progressed through each segment (0 to 1, clamped), and the hue,
+ * saturation and lightness are the first stop plus the change across each segment, scaled by that
+ * progress. To change the palette, edit the stops above and the matching numbers in the three sums.
+ *
+ * The pen is blended in with color-mix() towards magenta, which isn't used anywhere in the palette,
+ * in proportion to --pen (14% for any cell under the pen up to 40% at the centre). Cells whose height is being previewed get a magenta outline.
  *
  * The state classes (hexcell, pen, line, newHeight) are on the outer <g> of each Hexagon, because
  * react-hexgrid only applies className there, so every rule targets the polygon inside it. A rule
  * on the polygon itself also beats any `fill` set on `svg g`, which would otherwise be inherited.
  * Remove the old rules from App.css that set `fill` on `svg g` and on `.newHeight` anyway.
  *
- * hsl() uses the comma syntax so older WebKitGTK builds accept calc() inside it.
+ * Needs round(), clamp(), min() and color-mix() in CSS (WebKitGTK 2.40 or newer).
  */
 
 /* Shared by cells and labels, so the label colour can follow the actual cell lightness */
 .hexgrid .hexcell polygon,
 .hexgrid .hexlabel {
-    --ratio:  min(1, var(--h, 0) / var(--hmax, 10));         /* 0..1, clamped so previews can't overshoot */
-    --shaped: calc(var(--ratio) * (1.6 - 0.6 * var(--ratio)));/* 0..1, steeper at the low end */
-    --first:  min(1, var(--h, 0) * 1000);                    /* 0 for height 0, 1 for anything above */
-    --light:  calc(12% + 10% * var(--first) + 70% * var(--shaped));
+    --band:   round(down, calc(var(--h, 0) / var(--interval, 1)), 1);
+    --within: calc(var(--h, 0) / var(--interval, 1) - var(--band));      /* 0 up to just under 1 */
+    --t:      min(1, var(--band) / var(--maxband, 1));                   /* position along the palette */
+
+    --w1: clamp(0, var(--t) / 0.20, 1);
+    --w2: clamp(0, (var(--t) - 0.20) / 0.25, 1);
+    --w3: clamp(0, (var(--t) - 0.45) / 0.15, 1);
+    --w4: clamp(0, (var(--t) - 0.60) / 0.18, 1);
+    --w5: clamp(0, (var(--t) - 0.78) / 0.12, 1);
+    --w6: clamp(0, (var(--t) - 0.90) / 0.10, 1);
+
+    --hue:   calc(215 - 75 * var(--w1) - 60 * var(--w2) - 32 * var(--w3) - 20 * var(--w4) - 8 * var(--w5) - 20 * var(--w6));
+    --sat:   calc(60% - 10% * var(--w1) + 5% * var(--w2) + 25% * var(--w3) - 15% * var(--w4) - 35% * var(--w5) - 30% * var(--w6));
+    --light: calc(24% + 8% * var(--w1) + 13% * var(--w2) + 10% * var(--w3) - 13% * var(--w4) - 2% * var(--w5) + 55% * var(--w6) + (var(--within) - 0.5) * 6%);
 }
 
 .hexgrid .hexcell polygon {
-    --hue:   210;                                            /* cool grey; overridden for pen/line */
-    --sat:   calc(12% + 70% * var(--pen, 0));
-
-    /* Under the pen, lightness is also pulled a quarter of the way towards 50%, so the tint
-       stays visible on both the darkest and the lightest cells. */
-    fill: hsl(var(--hue), var(--sat), calc(var(--light) + var(--pen, 0) * (50% - var(--light)) * 0.25));
+    /* How much magenta to blend in: 14% for any cell under the pen, plus up to 26% more towards the
+       centre, so the footprint is visible everywhere but the terrain colour still dominates. */
+    --mix: calc(min(1, var(--pen, 0) * 1000) * 14% + var(--pen, 0) * 26%);
+    fill: color-mix(in srgb, hsl(var(--hue), var(--sat), var(--light)), hsl(320, 100%, 55%) var(--mix));
 }
 
-/* Alt-drag line preview (only applied where the pen isn't) */
+/* Alt-drag line preview (only applied where the pen isn't): a flat magenta tint */
 .hexgrid .hexcell.line polygon {
-    --hue: 35;
-    --sat: 80%;
-}
-
-/* Pen area: the hue switch is all-or-nothing, the strength comes from --pen via --sat */
-.hexgrid .hexcell.pen polygon {
-    --hue: 130;
+    --mix: 30%;
 }
 
 /* Cells whose height is currently being previewed during a drag */
 .hexgrid .hexcell.newHeight polygon {
-    stroke: hsl(35, 100%, 55%);
+    stroke: hsl(320, 100%, 75%);
     stroke-width: 3px;
 }
 
-/* Cell labels: white on the dark half of the ramp, black on the light half.
-   The calc is positive below 50% lightness and negative above, and hsl() clamps lightness to 0-100%. */
+/* Cell labels: white on dark cells, black on light ones, switching at 40% lightness.
+   The calc is positive below 40% and negative above, and hsl() clamps lightness to 0-100%. */
 .hexgrid .hexlabel {
-    fill: hsl(0, 0%, calc((50% - var(--light)) * 1000));
+    fill: hsl(0, 0%, calc((40% - var(--light)) * 1000));
 }

@@ -311,10 +311,12 @@ const unMakeKey = key => {
     return { q: Number( groups[ 1 ]), r: Number( groups[ 2 ]), s: Number( groups[ 3 ]) };
 };
 
-// The colour ramp runs from height 0 up to the highest committed height, rounded up to a
-// multiple of this (and never below it). Larger = recolours less often; smaller = more contrast
-// between levels on low terrain. The ramp itself lives in hexcolours.css.
-const SCALE_STEP = 5;
+// Colours are assigned by height band. The interval covered by each band is the smallest entry
+// in BAND_INTERVALS that gives no more than MAX_BANDS bands above the first, so there are never
+// too many colours to tell apart: lower MAX_BANDS for fewer, broader bands, raise it for more.
+// The palette itself lives in hexcolours.css.
+const BAND_INTERVALS = [ 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000 ];
+const MAX_BANDS = 10;
 
 // Memoised hex cell — only re-renders when its own data changes.
 // Receives pre-computed primitive props so React.memo's shallow compare works.
@@ -324,7 +326,7 @@ const HexCell = React.memo( function HexCell({
     onMouseDown, onMouseUp, onMouseEnter, onMouseLeave
 }) {
     // Height is shown as an opaque colour computed in CSS (see hexcolours.css) from these
-    // custom properties and --hmax, which is set once on the grid container.
+    // custom properties and --interval / --maxband, which are set once on the grid container.
     const displayHeight = newHeight ?? height ?? 0;
 
     // Same precedence as before: the pen wins over the line preview.
@@ -907,12 +909,14 @@ function App() {
     const SQRT3   = Math.sqrt( 3 );
 
     // inside App, after hexList and gridSize are defined:
-    // Top of the colour ramp: highest committed height rounded up to a multiple of SCALE_STEP.
-    // It deliberately ignores newHeightData, so painting a stroke doesn't rescale the ramp
-    // mid-drag; preview heights above it are clamped by the CSS.
-    const scaleMax = useMemo( () => {
+    // Colour band setup, from the highest committed height: the height covered by each band, and
+    // the index of the top band. It only changes when the highest height crosses a band boundary,
+    // and deliberately ignores newHeightData, so painting a stroke doesn't recolour the grid
+    // mid-drag; preview heights above the top band are clamped by the CSS.
+    const colourScale = useMemo( () => {
         const highest = Object.values( hexData ).reduce( ( m, d ) => Math.max( m, d?.height ?? 0 ), 0 );
-        return Math.max( SCALE_STEP, Math.ceil( highest / SCALE_STEP ) * SCALE_STEP );
+        const interval = BAND_INTERVALS.find( n => highest / n <= MAX_BANDS ) ?? BAND_INTERVALS.at( -1 );
+        return { interval, maxBand: Math.max( 1, Math.floor( highest / interval ) ) };
     }, [ hexData ]);
 
     const viewBox = useMemo( () => {
@@ -977,7 +981,7 @@ function App() {
                 <NumberField label={"W Limit"} value={widthLimit} setValue={setWidthLimit} min={0} max={penSize}/>
                 <Switch label={"Text"} value={showText} setValue={setShowText} />
             </div>
-            <div ref={gridRef} className='gridContainer' style={{ '--hmax': scaleMax }}>
+            <div ref={gridRef} className='gridContainer' style={{ '--interval': colourScale.interval, '--maxband': colourScale.maxBand }}>
                 {gridSize.width > 0 && (
                     <HexGrid
                         width={gridSize.width}
