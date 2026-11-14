@@ -919,9 +919,11 @@ function App() {
         return { interval, maxBand: Math.max( 1, Math.floor( highest / interval ) ) };
     }, [ hexData ]);
 
-    const viewBox = useMemo( () => {
+    // Size and viewBox for the SVG. The SVG is at least as big as its container, and bigger when
+    // the grid doesn't fit, in which case the container scrolls.
+    const gridView = useMemo( () => {
         if ( !gridSize.width || !hexList.length )
-            return '0 0 1 1';
+            return { width: gridSize.width, height: gridSize.height, viewBox: '0 0 1 1' };
 
         let minX = Infinity;
         let maxX = -Infinity;
@@ -945,14 +947,15 @@ function App() {
         maxY += hexSize;
 
         const pad = 10;
-        const fitsX = maxX - minX + 2 * pad <= gridSize.width;
-        const fitsY = maxY - minY + 2 * pad <= gridSize.height;
+        const width  = Math.max( gridSize.width,  Math.ceil( maxX - minX + 2 * pad ) );
+        const height = Math.max( gridSize.height, Math.ceil( maxY - minY + 2 * pad ) );
 
-        // Centre the grid if it fits; otherwise pin its top-left so nothing starts off-screen
-        const x = fitsX ? ( minX + maxX ) / 2 - gridSize.width  / 2 : minX - pad;
-        const y = fitsY ? ( minY + maxY ) / 2 - gridSize.height / 2 : minY - pad;
+        // Centre the grid in the view. If it fits, that centres it in the container; if it doesn't,
+        // the view is the grid plus padding, so this pins it to the top-left of the scrollable area.
+        const x = ( minX + maxX ) / 2 - width  / 2;
+        const y = ( minY + maxY ) / 2 - height / 2;
 
-        return `${x} ${y} ${gridSize.width} ${gridSize.height}`;
+        return { width, height, viewBox: `${x} ${y} ${width} ${height}` };
     }, [ hexList, hexSize, gridSize ]);
 
     return (
@@ -981,12 +984,25 @@ function App() {
                 <NumberField label={"W Limit"} value={widthLimit} setValue={setWidthLimit} min={0} max={penSize}/>
                 <Switch label={"Text"} value={showText} setValue={setShowText} />
             </div>
-            <div ref={gridRef} className='gridContainer' style={{ '--interval': colourScale.interval, '--maxband': colourScale.maxBand }}>
+            <div
+                ref={gridRef}
+                className='gridContainer'
+                style={{
+                    '--interval': colourScale.interval,
+                    '--maxband':  colourScale.maxBand,
+                    // Scroll when the grid is bigger than the container. These are set here rather than
+                    // in App.css so they override any overflow: hidden there; the absolutely
+                    // positioned SVG needs this to be its containing block for the scrolling to work.
+                    position:     'relative',
+                    overflow:     'auto',
+                    colorScheme:  'dark'    // dark scrollbars to suit the black background
+                }}
+            >
                 {gridSize.width > 0 && (
                     <HexGrid
-                        width={gridSize.width}
-                        height={gridSize.height}
-                        viewBox={viewBox}
+                        width={gridView.width}
+                        height={gridView.height}
+                        viewBox={gridView.viewBox}
                         className='hexgrid'
                         onMouseDown={e => e.preventDefault()}
                         style={{ userSelect: 'none', WebkitUserSelect: 'none', background: '#000' }}
