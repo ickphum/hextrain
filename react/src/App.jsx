@@ -16,6 +16,16 @@ const Profile = {
     DOME:       'Dome',
     FLAT:       'Flat'
 };
+const TextMode = {
+    none:       'None',
+    heights:    'Heights',
+    both:       'Heights + Keys'
+};
+const TextModes = Object.keys( TextMode ).map( value => ({ value, label: TextMode[ value ] }) );
+
+// Older save files stored showText as a boolean.
+const normaliseTextMode = v => v === true ? 'both' : v in TextMode ? v : 'none';
+
 const Profiles = Object.keys( Profile ).map( value => ({ value, label: Profile[ value ] }) );
 const Area = {
     hexagon:                    'hexagon',
@@ -165,6 +175,9 @@ Dropdown.propTypes = {
 };
 
 const HT_FILTERS = [ { name: 'HexTerrain', extensions: [ 'ht' ] } ];
+
+// Where the Open and Save As dialogs start until a file has been opened or saved.
+const DEFAULT_DIR = '/home/ikm/git/openscad';
 
 const baseName = path => path.split( /[\\/]/ ).pop();
 
@@ -321,7 +334,7 @@ const MAX_BANDS = 10;
 // Memoised hex cell — only re-renders when its own data changes.
 // Receives pre-computed primitive props so React.memo's shallow compare works.
 const HexCell = React.memo( function HexCell({
-    hex, i, hexSize, showText,
+    hex, i, hexSize, textMode,
     height, newHeight, pen, linePos,
     onMouseDown, onMouseUp, onMouseEnter, onMouseLeave
 }) {
@@ -357,25 +370,23 @@ const HexCell = React.memo( function HexCell({
             onMouseLeave={onMouseLeave}
             data={{ ...hex.data }}
         >
-            {showText && <>
-                <Text
-                    className='mainText hexlabel'
-                    style={{
-                        ...heightVars,
-                        fontSize:   hexSize * 0.4
-                    }}
-                >
-                    {`${height ?? 0}-${newHeight ?? ''}`}
-                </Text>
-                <Text
-                    y={hexSize / 2}
-                    className='subtext hexlabel'
-                    style={{
-                        ...heightVars,
-                        fontSize:   hexSize * 0.4
-                    }}
-                >{hex.data.key}</Text>
-            </>}
+            {textMode !== 'none' && <Text
+                className='mainText hexlabel'
+                style={{
+                    ...heightVars,
+                    fontSize:   hexSize * 0.4
+                }}
+            >
+                {newHeight != null ? `${height ?? 0}-${newHeight ?? ''}` : height}
+            </Text>}
+            {textMode === 'both' && <Text
+                y={hexSize / 2}
+                className='subtext hexlabel'
+                style={{
+                    ...heightVars,
+                    fontSize:   hexSize * 0.4
+                }}
+            >{hex.data.key}</Text>}
         </Hexagon>
     );
 });
@@ -383,7 +394,7 @@ HexCell.propTypes = {
     hex:            PropTypes.object.isRequired,
     i:              PropTypes.number.isRequired,
     hexSize:        PropTypes.number.isRequired,
-    showText:       PropTypes.bool.isRequired,
+    textMode:       PropTypes.oneOf( Object.keys( TextMode ) ).isRequired,
     height:         PropTypes.number,
     newHeight:      PropTypes.number,
     pen:            PropTypes.number,
@@ -443,12 +454,15 @@ function App() {
     const [ heightLimit, setHeightLimit ] = useState( penSize + 1 );
     const [ widthLimit, setWidthLimit ] = useState( penSize );
     const [ hexSize, setHexSize ] = useState( 50 );
-    const [ showText, setShowText ] = useState( true );
+    const [ textMode, setTextMode ] = useState( 'both' );
     const [ lineStart, setLineStart ] = useState( null );
     const [ draggedHexes, setDraggedHexes ] = useState( null );
     const [ increment, setIncrement ] = useState( null );
     // Full path of the file we last opened or saved; null until then (Save then acts as Save As).
     const [ filePath, setFilePath ] = useState( null );
+    // Temporary notification text (null when hidden), cleared automatically by showToast.
+    const [ toast, setToast ] = useState( null );
+    const toastTimerRef = useRef( null );
 
     
     // --- Split state ---
@@ -747,7 +761,7 @@ function App() {
         profile,
         heightLimit,
         widthLimit,
-        showText
+        textMode
     }, undefined, 4 );
 
     const applyLoadedData = ( path, data ) => {
@@ -760,7 +774,7 @@ function App() {
         setProfile( data.profile );
         setHeightLimit( data.heightLimit );
         setWidthLimit( data.widthLimit );
-        setShowText( data.showText );
+        setTextMode( normaliseTextMode( data.textMode ?? data.showText ) );
         setNewHeightData({});
         setPenData({});
         setLineData({});
@@ -770,7 +784,7 @@ function App() {
 
     const openFile = async () => {
         try {
-            const path = await dialog.open({ multiple: false, directory: false, filters: HT_FILTERS });
+            const path = await dialog.open({ multiple: false, directory: false, filters: HT_FILTERS, defaultPath: filePath ?? DEFAULT_DIR });
             if ( !path )
                 return;
             applyLoadedData( path, JSON.parse( await invoke( 'load_terrain', { path }) ) );
@@ -779,14 +793,21 @@ function App() {
         }
     };
 
+    const showToast = useCallback( message => {
+        clearTimeout( toastTimerRef.current );
+        setToast( message );
+        toastTimerRef.current = setTimeout( () => setToast( null ), 2000 );
+    }, []);
+
     const saveToPath = async path => {
         await invoke( 'save_terrain', { path, contents: buildSaveData() });
         setFilePath( path );
+        showToast( `Saved ${baseName( path )}` );
     };
 
     const saveAs = async () => {
         try {
-            const picked = await dialog.save({ filters: HT_FILTERS, defaultPath: filePath ?? 'terrain.ht' });
+            const picked = await dialog.save({ filters: HT_FILTERS, defaultPath: filePath ?? `${DEFAULT_DIR}/terrain.ht` });
             if ( !picked )
                 return;
             await saveToPath( withHtExtension( picked ) );
@@ -982,7 +1003,10 @@ function App() {
                 }} />
                 <NumberField label={"H Limit"} value={heightLimit} setValue={setHeightLimit} min={1} max={penSize + 1}/>
                 <NumberField label={"W Limit"} value={widthLimit} setValue={setWidthLimit} min={0} max={penSize}/>
-                <Switch label={"Text"} value={showText} setValue={setShowText} />
+                <Dropdown label="Text" options={TextModes} value={textMode} onChange={setTextMode} />
+            </div>
+            <div className='toastAnchor'>
+                {toast && <div className='toast' role='status'>{toast}</div>}
             </div>
             <div
                 ref={gridRef}
@@ -1014,7 +1038,7 @@ function App() {
                                     hex={hex}
                                     i={i}
                                     hexSize={hexSize}
-                                    showText={showText}
+                                    textMode={textMode}
                                     height={hexData[ hex.data.key ]?.height ?? 0}
                                     newHeight={newHeightData[ hex.data.key ] ?? null}
                                     pen={penData[ hex.data.key ] ?? null}

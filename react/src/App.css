@@ -142,3 +142,22 @@ svg path {
 .hexgrid * {
   -webkit-user-drag: none;
 }
+.toast {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    padding: 8px 16px;
+    border-radius: 4px;
+    background: rgba(40, 40, 40, 0.95);
+    color: #fff;
+    border: 1px solid #666;
+    pointer-events: none;
+    z-index: 1000;
+}
+
+/* zero-height anchor directly below the toolbar; the toast overlays the grid from here */
+.toastAnchor {
+    position: relative;
+    height: 0;
+    z-index: 1000;
+}
